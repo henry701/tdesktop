@@ -12,10 +12,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/weak_ptr.h"
 #include "tgw/tgw_kept_budget.h"
 #include "twidget/gesture_policy.h"
-#include "twidget/renderer.h"
 #include "ui/image/image_prepare.h"
 
 namespace twidget {
+class SandboxHostedChannel;
 class SandboxHostedWait;
 class WidgetHost;
 struct WalletCall;
@@ -40,14 +40,17 @@ struct RendererSelection;
 inline constexpr auto kMinWidth = 200.;
 inline constexpr auto kMinHeight = 50.;
 inline constexpr auto kMaxHeight = 600.;
+inline constexpr auto kPageMaxHeight = 4000.;
 // widget-sandbox's protocol.md treats a claim not sent in 150 ms as none.
 inline constexpr auto kAnswerDeadline = crl::time(150);
 
 struct RendererSize {
 	double width = 0.;
 	double maxHeight = 0.;
+	double viewport = 0.;
 	int cardWidth = 0;
 	int scale = 0;
+	bool page = false;
 
 	friend inline bool operator==(
 		const RendererSize &,
@@ -66,6 +69,38 @@ struct RendererCut {
 
 [[nodiscard]] int DomModifiers(Qt::KeyboardModifiers modifiers);
 [[nodiscard]] int LogicalHeight(double css, int scale);
+[[nodiscard]] int PageLogicalHeight(double css, int scale);
+void DropChannel(std::shared_ptr<twidget::SandboxHostedChannel> channel);
+
+enum class HostedOutcome : uchar {
+	None,
+	Spared,
+	Ordinary,
+	Stalled,
+	Refused,
+};
+
+[[nodiscard]] bool ChargesCrash(HostedOutcome outcome);
+
+struct HostedDecision {
+	QString reason;
+	HostedOutcome outcome = HostedOutcome::None;
+	HostedOutcome transport = HostedOutcome::None;
+};
+
+struct HostedWithdrawal {
+	HostedOutcome settled = HostedOutcome::None;
+	bool ended = false;
+	bool awaits = false;
+	bool decided = false;
+	bool claimed = false;
+};
+
+struct HostedRunHooks {
+	Fn<void(HostedDecision decision)> decided;
+	Fn<void(HostedOutcome transport)> settled;
+	Fn<void(HostedWithdrawal withdrawal)> gone;
+};
 
 class RendererCore final : public base::has_weak_ptr {
 public:
@@ -102,6 +137,7 @@ public:
 		Respond respond;
 		std::shared_ptr<const twidget::WalletCall> call;
 		bool wallet = false;
+		bool background = false;
 	};
 	struct HostedHandlers {
 		Fn<void(const std::string &message)> message;
@@ -109,9 +145,11 @@ public:
 			const std::string &message,
 			Fn<void(std::string answer)> respond)> request;
 		Fn<void(const std::string &reason)> death;
+		Fn<bool(
+			std::shared_ptr<twidget::SandboxHostedChannel> channel)> channel;
 	};
 
-	RendererCore(double width, double dpr, bool hosted = false);
+	RendererCore(double width, double dpr);
 	~RendererCore();
 
 	[[nodiscard]] uint64 workId() const;
@@ -119,21 +157,29 @@ public:
 	[[nodiscard]] HostedHandlers hostedHandlers(QString stoppedLabel) const;
 	[[nodiscard]] Fn<void(twidget::WidgetHost &host)> keepRoute();
 	void releaseRoute(Fn<void()> done = nullptr);
+	void setHostedRun(HostedRunHooks hooks);
+	[[nodiscard]] HostedWithdrawal withdrawRoute(bool keepOwnDeath = false);
+	[[nodiscard]] bool holdRoute(std::shared_ptr<twidget::WidgetHost> host);
+	[[nodiscard]] bool deciding() const;
+	[[nodiscard]] bool observedDeciding() const;
+	void forget();
 	[[nodiscard]] bool routeChecked() const;
 	[[nodiscard]] bool documentGone() const;
 	[[nodiscard]] rpl::producer<> keptUpdates() const;
 
-	[[nodiscard]] twidget::RendererFactory hostFactory() const;
 	[[nodiscard]] auto hostActionHandler() const
 	-> Fn<void(const twidget::WidgetAction &action)>;
 	[[nodiscard]] RequestHandler hostRequestHandler() const;
 	[[nodiscard]] WalletHandler hostWalletHandler() const;
 	[[nodiscard]] CopyHandler hostCopyHandler() const;
 	[[nodiscard]] WatchHandler hostWatchHandler() const;
-	[[nodiscard]] bool bindHost(std::weak_ptr<twidget::WidgetHost> host);
+	[[nodiscard]] bool bindHost(
+		std::weak_ptr<twidget::WidgetHost> host,
+		std::weak_ptr<twidget::SandboxHostedChannel> channel);
 
 	void detach();
 	[[nodiscard]] bool attached() const;
+	[[nodiscard]] bool refusesHost() const;
 	void setOnScreen(bool onScreen);
 	[[nodiscard]] bool acceptsInput() const;
 
@@ -173,7 +219,8 @@ public:
 	[[nodiscard]] bool stopped() const;
 	[[nodiscard]] const QString &stopReason() const;
 	[[nodiscard]] bool stopFatal() const;
-	[[nodiscard]] QImage frame(QSize cardArea);
+	[[nodiscard]] QImage frame(QSize cardArea, bool *current = nullptr);
+	void requestFrame();
 	[[nodiscard]] int64 frameBytes() const;
 	void dropFrame();
 	void refreshFrame();
@@ -209,7 +256,6 @@ private:
 	void hostBotRequest(const BotRequest &request);
 	void hostCopyText(const std::string &text);
 	void hostWatch(bool on);
-	[[nodiscard]] bool refusesHost() const;
 	void work(Fn<void(RendererWork&)> task) const;
 
 	void apply(RendererAnswer &&answer);
@@ -236,6 +282,7 @@ private:
 	std::shared_ptr<const KeptBudget::Pixels> _pixels;
 	QImage _frame;
 	QSize _frameArea;
+	int _frameRatio = 0;
 	std::optional<double> _height;
 	QString _stopReason;
 	QString _selectedText;
@@ -251,6 +298,7 @@ private:
 	base::Timer _claimDeadline;
 	uint64 _sizeSerial = 0;
 	uint64 _frameSerial = 0;
+	uint64 _drawnSerial = 0;
 	uint64 _epoch = 0;
 	uint64 _visibility = 0;
 	uint64 _pointerSerial = 0;

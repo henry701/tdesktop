@@ -28,14 +28,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/stories/info_stories_widget.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "media/stories/media_stories_post.h"
 #include "mtproto/sender.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
-#include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -44,8 +42,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/vertical_list.h"
 #include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
+
 #include "styles/style_credits.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"
@@ -322,9 +321,6 @@ void InnerWidget::createProfileTop() {
 	blocks.addSeparator();
 	// Layout insertion shows even wrappers whose initial toggle is off.
 	blocks.add(makeGiftsButton())->finishAnimating();
-	if (auto post = makePostButton()) {
-		blocks.add(std::move(post))->finishAnimating();
-	}
 	blocks.add(makeArchiveButton())->finishAnimating();
 	blocks.add(makeRecentButton())->finishAnimating();
 	Ui::AddSkip(_top, skip);
@@ -388,11 +384,14 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		return stories->albumIdsCount(_peer->id, kArchive);
 	}) | rpl::start_spawning(_top->lifetime());
 
+	const auto title = _peer->isSelf()
+		? tr::lng_stories_profile_archive_button
+		: tr::lng_stories_archive_button;
 	auto wrap = object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_archive_button(),
+			title(),
 			st::infoSharedMediaButton));
 	const auto archiveWrap = wrap.data();
 	archiveWrap->setDuration(
@@ -414,7 +413,7 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeArchiveButton() {
 		archive,
 		std::move(label),
 		st::infoSharedMediaButton,
-		tr::lng_stories_archive_button());
+		title());
 	object_ptr<Profile::FloatingIcon>(
 		archive,
 		st::infoIconMediaStoriesArchive,
@@ -429,7 +428,9 @@ object_ptr<Ui::SlideWrap<>> InnerWidget::makeRecentButton() {
 		_top,
 		object_ptr<Ui::SettingsButton>(
 			_top,
-			tr::lng_stories_recent_button(),
+			_peer->isSelf()
+				? tr::lng_stories_profile_recent_button()
+				: tr::lng_stories_recent_button(),
 			st::infoSharedMediaButton));
 	const auto recentWrap = wrap.data();
 
@@ -721,7 +722,7 @@ void InnerWidget::refreshEmpty() {
 		&& albumId
 		&& (albumId != Data::kStoriesAlbumIdArchive)
 		&& _peer->canEditStories();
-	_albumEmpty = albumCanAdd;
+	_albumEmpty = albumCanAdd || (albumId == Data::kStoriesAlbumIdSaved);
 	if (albumCanAdd) {
 		auto empty = object_ptr<Ui::VerticalLayout>(this);
 		empty->add(
